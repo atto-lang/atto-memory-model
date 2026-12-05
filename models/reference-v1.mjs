@@ -75,3 +75,26 @@ function tsoTests(){
  return 8;
 }
 console.log(JSON.stringify({cases:tsoTests(),evidence:'finite_host_model_only'}));
+
+// Compare independently enumerated SC and TSO-like operational models for
+// all two-thread programs of length <=2 over two locations and binary values.
+// A fence after every store drains that thread before its next operation.
+function exhaustiveMemoryTests(){
+ const check=(ok,m)=>{if(!ok)throw Error(m)};
+ const alphabet=[{kind:"store",loc:"x",value:0},{kind:"store",loc:"x",value:1},{kind:"store",loc:"y",value:0},{kind:"store",loc:"y",value:1},{kind:"load",loc:"x"},{kind:"load",loc:"y"}];
+ const programs=[[],...alphabet.map(a=>[a]),...alphabet.flatMap(a=>alphabet.map(b=>[a,b]))];
+ const regs=(p,t)=>p.map((op,i)=>op.kind==="load"?{...op,reg:t+i}:{...op});
+ let pairs=0;
+ for(const a of programs)for(const b of programs){
+  const p=[regs(a,"a"),regs(b,"b")],sc=scOutcomes(p),tso=tsoOutcomes(p);
+  check(tso.status==="exhausted","TSO exploration incomplete");
+  check(sc.outcomes.every(o=>tso.outcomes.includes(o)),"SC not included in TSO");
+  const fenced=p.map(t=>t.flatMap(op=>op.kind==="store"?[op,{kind:"fence"}]:[op]));
+  const ft=tsoOutcomes(fenced);
+  check(ft.status==="exhausted","fenced exploration incomplete");
+  check(JSON.stringify(ft.outcomes)===JSON.stringify(sc.outcomes),"fenced model differs from SC");
+  pairs++;
+ }
+ return pairs;
+}
+console.log(JSON.stringify({memory_program_pairs:exhaustiveMemoryTests(),evidence:"finite_host_model_only"}));
