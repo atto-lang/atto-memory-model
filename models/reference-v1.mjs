@@ -30,3 +30,48 @@ function memoryTest(){
  return 8;
 }
 console.log(JSON.stringify({cases:memoryTest(),evidence:'finite_host_model_only'}));
+
+// Abstract TSO-like machine, not normative Atto acquire/release or hardware certification.
+function tsoOutcomes(threads,budget=10000){
+ if(!Array.isArray(threads)||threads.length!==2||threads.some(t=>!Array.isArray(t)||t.length>5)||!Number.isInteger(budget)||budget<1||budget>100000)throw Error("bounds");
+ const regs=new Set();
+ for(const t of threads)for(const op of t){
+  if(!op||!["load","store","fence"].includes(op.kind))throw Error("op");
+  if(op.kind==="fence")continue;
+  if(!["x","y"].includes(op.loc))throw Error("location");
+  if(op.kind==="store"&&![0,1].includes(op.value))throw Error("value");
+  if(op.kind==="load"){if(typeof op.reg!=="string"||! /^[a-z][a-z0-9]{0,15}$/.test(op.reg)||regs.has(op.reg))throw Error("register");regs.add(op.reg)}
+ }
+ const names=[...regs].sort(),start={pc:[0,0],mem:[0,0],buf:[[],[]],read:names.map(()=>null)};
+ const queue=[start],seen=new Set([JSON.stringify(start)]),outcomes=new Set();
+ for(let i=0;i<queue.length;i++){
+  const s=queue[i];
+  if(s.pc.every((p,j)=>p===threads[j].length)&&s.buf.every(b=>!b.length)){outcomes.add(JSON.stringify(s.read));continue}
+  const next=[];
+  for(let j=0;j<2;j++){
+   const clone=()=>JSON.parse(JSON.stringify(s));
+   if(s.buf[j].length){const n=clone(),[loc,v]=n.buf[j].shift();n.mem[loc]=v;next.push(n)}
+   if(s.pc[j]===threads[j].length)continue;
+   const op=threads[j][s.pc[j]];if(op.kind==="fence"&&s.buf[j].length)continue;
+   const n=clone();n.pc[j]++;
+   if(op.kind==="store")n.buf[j].push([op.loc==="x"?0:1,op.value]);
+   if(op.kind==="load"){const loc=op.loc==="x"?0:1;const forwarding=[...s.buf[j]].reverse().find(b=>b[0]===loc);n.read[names.indexOf(op.reg)]=forwarding?forwarding[1]:s.mem[loc]}
+   next.push(n);
+  }
+  for(const n of next){const k=JSON.stringify(n);if(!seen.has(k)){if(seen.size===budget)return {status:"unknown",states:seen.size,outcomes:[...outcomes].sort()};seen.add(k);queue.push(n)}}
+ }
+ return {status:"exhausted",states:seen.size,outcomes:[...outcomes].sort()};
+}
+function tsoTests(){
+ const check=(x,m)=>{if(!x)throw Error(m)},s=(loc,value)=>({kind:"store",loc,value}),l=(loc,reg)=>({kind:"load",loc,reg}),f={kind:"fence"};
+ let r=tsoOutcomes([[s("x",1),l("y","a")],[s("y",1),l("x","b")]]);
+ check(r.status==="exhausted"&&JSON.stringify(r.outcomes)===JSON.stringify(["[0,0]","[0,1]","[1,0]","[1,1]"]),"buffered store/load");
+ r=tsoOutcomes([[s("x",1),f,l("y","a")],[s("y",1),f,l("x","b")]]);
+ check(r.status==="exhausted"&&!r.outcomes.includes("[0,0]")&&r.outcomes.length===3,"two fences");
+ r=tsoOutcomes([[s("x",1),s("x",0),l("x","a")],[]]);check(JSON.stringify(r.outcomes)==='["[0]"]',"newest store forwards");
+ r=tsoOutcomes([[s("x",1),s("y",1)],[l("y","a"),l("x","b")]]);check(!r.outcomes.includes("[1,0]"),"FIFO publication");
+ check(tsoOutcomes([[s("x",1)],[]],1).status==="unknown","budget");
+ let reject=0;for(const t of [[[l("x","a")],[l("y","a")]],[[l("z","b")],[]],[[s("x",2)],[]]])try{tsoOutcomes(t)}catch{reject++}check(reject===3,"invalid programs");
+ return 8;
+}
+console.log(JSON.stringify({cases:tsoTests(),evidence:'finite_host_model_only'}));
