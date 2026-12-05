@@ -98,3 +98,44 @@ function exhaustiveMemoryTests(){
  return pairs;
 }
 console.log(JSON.stringify({memory_program_pairs:exhaustiveMemoryTests(),evidence:"finite_host_model_only"}));
+
+// Independent finite happens-before trace model. Not a normative weak-memory specification.
+function publicationHB(events){
+ // Explicit finite trace, only plain reads/writes and atomic relaxed/acquire loads or relaxed/release stores.
+ // Reads-from identities must be supplied by the trace producer; no coherence validation or release sequences.
+ if(!Array.isArray(events)||events.length>128)throw Error("event budget");
+ const ids=new Map(),last=new Map(),edges=events.map(()=>new Set());
+ for(let i=0;i<events.length;i++){
+  const e=events[i];if(!e||typeof e.id!=="string"||!e.id||ids.has(e.id)||!Number.isInteger(e.thread)||e.thread<0||e.thread>15||typeof e.loc!=="string"||!e.loc||!["read","write"].includes(e.kind)||!["plain","relaxed","release","acquire"].includes(e.order))throw Error("invalid event");
+  if((e.order==="release"&&e.kind!=="write")||(e.order==="acquire"&&e.kind!=="read"))throw Error("invalid order");
+  if(e.kind==="write"&&Object.hasOwn(e,"from"))throw Error("write source");
+  if(e.kind==="read"&&e.order!=="plain"&&!Object.hasOwn(e,"from"))throw Error("missing reads-from");
+  if(last.has(e.thread))edges[last.get(e.thread)].add(i);last.set(e.thread,i);
+  if(e.kind==="read"&&e.order!=="plain"&&e.from!==null){
+   if(!ids.has(e.from))throw Error("unknown or nonprior reads-from");
+   const j=ids.get(e.from),w=events[j];
+   if(w.kind!=="write"||w.loc!==e.loc||w.order==="plain")throw Error("invalid reads-from");
+   if(w.order==="release"&&e.order==="acquire")edges[j].add(i);
+  }
+  if(e.order==="plain"&&Object.hasOwn(e,"from"))throw Error("plain reads-from outside slice");
+  ids.set(e.id,i);
+ }
+ const reach=edges.map((_,i)=>{const seen=new Set(),todo=[...edges[i]];while(todo.length){const j=todo.pop();if(seen.has(j))continue;seen.add(j);todo.push(...edges[j]);}return seen});
+ const unordered=[];
+ for(let i=0;i<events.length;i++)for(let j=i+1;j<events.length;j++){
+  const a=events[i],b=events[j];
+  if(a.thread!==b.thread&&a.loc===b.loc&&(a.kind==="write"||b.kind==="write")&&(a.order==="plain"||b.order==="plain")&&!reach[i].has(j)&&!reach[j].has(i))unordered.push([a.id,b.id]);
+ }
+ return {unordered,scope:"explicit finite trace; not coherence or source-level race freedom"};
+}
+function hbTests(){
+ const check=(v,m)=>{if(!v)throw Error(m)},a={id:"data_write",thread:0,loc:"data",kind:"write",order:"plain"},b={id:"publish",thread:0,loc:"flag",kind:"write",order:"release"},c={id:"observe",thread:1,loc:"flag",kind:"read",order:"acquire",from:"publish"},d={id:"data_read",thread:1,loc:"data",kind:"read",order:"plain"};
+ check(!publicationHB([a,b,c,d]).unordered.length,"release acquire publication");
+ check(publicationHB([a,b,{...c,order:"relaxed"},d]).unordered.length===1,"relaxed read no synchronization");
+ check(publicationHB([a,b,{...c,from:null},d]).unordered.length===1,"initial read no synchronization");
+ check(publicationHB([a,{...b,order:"relaxed"},c,d]).unordered.length===1,"relaxed write no synchronization");
+ check(!publicationHB([a,{...d,thread:0}]).unordered.length,"same thread");
+ let rejected=0;for(const t of [[a,b,{...c,from:"absent"},d],[a,b,{...c,loc:"other"},d],[a,b,{...c,id:"publish"},d],[a,{...b,order:"acquire"}],[a,b,{...c,from:"data_write"}]])try{publicationHB(t)}catch{rejected++}check(rejected===5,"invalid traces");
+ return 10;
+}
+console.log(JSON.stringify({cases:hbTests(),evidence:'finite_host_model_only'}));
